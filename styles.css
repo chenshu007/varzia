@@ -163,6 +163,7 @@ html[lang="zh-CN"] .hero h1 { letter-spacing: -.035em; line-height: 1.35; }
 .rotation-preview-body { display: grid; gap: 7px; }
 .rotation-preview-body > strong { color: var(--ivory); font-size: 14px; }
 .rotation-preview-body p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+.rotation-preview.event-window .preview-countdown { display: none; }
 .rotation-preview-body .announcement-preview-note { color: var(--champagne); }
 .rotation-preview-body .announcement-preview-note[hidden] { display: none; }
 .rotation-preview-body ul { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 5px 0 0; padding: 0; list-style: none; }

@@ -29,8 +29,9 @@ export function resolveRotationState(rotations, now) {
     activeIndex = index;
   }
 
+  const active = schedule[activeIndex]?.rotation;
   return {
-    activeRotation: activeIndex >= 0 ? schedule[activeIndex].rotation : null,
+    activeRotation: active && (!active.endsAt || nowTimestamp < Date.parse(active.endsAt)) ? active : null,
     nextRotation: schedule[activeIndex + 1]?.rotation || null,
     previousRotation: activeIndex > 0 ? schedule[activeIndex - 1].rotation : null
   };

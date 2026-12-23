@@ -1,4 +1,4 @@
-import { createRotationUiController, selectAnnouncementPreview } from "./rotation-ui-controller.js";
+import { createRotationUiController } from "./rotation-ui-controller.js";
 import { createShareUiController } from "./share-ui-controller.js";
 import { createSessionUIController } from "./session-ui-controller.js";
 export { shouldShowSessionGraduationRecap } from "./session-ui-controller.js";
@@ -41,7 +41,6 @@ import {
 const state = {
   scheduleData: FALLBACK_SCHEDULE,
   announcementCandidates: [],
-  announcementPreview: null,
   rotations: [],
   publishedRotations: [],
   realRotationState: { activeRotation: null, nextRotation: null, previousRotation: null },
@@ -215,7 +214,7 @@ export const { commitSessionGains, commitSuspendedSessionGains, persistSessionCa
 const rotationUi = createRotationUiController({
   getSnapshot: () => ({
     rotation: state.rotation, previewMode: state.previewMode, previewId: state.previewId,
-    realRotationState: state.realRotationState, announcementPreview: state.announcementPreview,
+    realRotationState: state.realRotationState, announcementCandidates: state.announcementCandidates,
     allPrimeItems: state.allPrimeItems, locale: state.locale, dataLoadErrors: state.dataLoadErrors,
     publishedRotations: state.publishedRotations, rotations: state.rotations
   }),
@@ -809,7 +808,6 @@ async function loadData() {
   state.rotations = loaded.rotations;
   state.publishedRotations = loaded.publishedRotations;
   state.announcementCandidates = loaded.announcementCandidates;
-  state.announcementPreview = selectAnnouncementPreview(state.announcementCandidates);
   state.allPrimeItems = loaded.allPrimeItems;
   state.allRelics = loaded.allRelics;
   const shared = decodePlan(window.location.hash, { rotations: state.publishedRotations, primeItems: state.allPrimeItems });

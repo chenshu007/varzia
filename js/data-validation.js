@@ -1,4 +1,4 @@
-import { candidateIdFor, normalizeOfficialTimestamp } from "./prime-resurgence-candidate.js";
+import { NEW_YEAR_URL, eventFrames, eventStart, eventEnd, supportedLineup, candidateIdFor, normalizeOfficialTimestamp } from "./prime-resurgence-candidate.js";
 import { RELIC_RARITIES, RELIC_RARITY_SLOTS } from "./relic-probabilities.js";
 
 const VALID_RARITIES = new Set(Object.keys(RELIC_RARITIES));
@@ -126,13 +126,13 @@ function requireVaultExportEvidence(record, label) {
 }
 
 function requireAnnouncementEvidence(evidence, label) {
-  requireValue(typeof evidence?.url === "string" && /^https:\/\/bsky\.app\/profile\/warframe\.com\/post\/[a-z0-9]+$/.test(evidence.url), `Invalid announcement source URL: ${label}`);
-  requireValue(isIsoTimestamp(evidence.publishedAt), `Invalid announcement publishedAt: ${label}`);
+  requireValue(typeof evidence?.url === "string" && (evidence.url === NEW_YEAR_URL || /^https:\/\/bsky\.app\/profile\/warframe\.com\/post\/[a-z0-9]+$/.test(evidence.url)), `Invalid announcement source URL: ${label}`);
+  requireValue((evidence.url === NEW_YEAR_URL ? evidence.publishedAt === "2026-12-22 14:01:08" : isIsoTimestamp(evidence.publishedAt)), `Invalid announcement publishedAt: ${label}`);
   requireValue(isIsoTimestamp(evidence.discoveredAt), `Invalid announcement discoveredAt: ${label}`);
   if (evidence.rawPublishedAt !== undefined) {
     requireValue(typeof evidence.rawPublishedAt === "string" && normalizeOfficialTimestamp(evidence.rawPublishedAt) === evidence.publishedAt, `Invalid raw announcement publishedAt: ${label}`);
   }
-  requireValue(Array.isArray(evidence.rawPrimeWarframes) && evidence.rawPrimeWarframes.length === 2, `Invalid raw announcement Prime names: ${label}`);
+  requireValue(Array.isArray(evidence.rawPrimeWarframes) && supportedLineup(evidence.rawPrimeWarframes), `Invalid raw announcement Prime names: ${label}`);
   requireUnique(evidence.rawPrimeWarframes, `Duplicate raw announcement Prime name: ${label}`);
   requireValue(evidence.rawPrimeWarframes.every((name) => typeof name === "string" && name.endsWith(" Prime")), `Invalid raw announcement Prime name: ${label}`);
   requireValue(typeof evidence.rawEffectiveText === "string" && evidence.rawEffectiveText.length > 0, `Missing raw announcement effective time: ${label}`);
@@ -165,7 +165,7 @@ function requireAnnouncementCandidateSource(source, label) {
     }
     if (officialData.worldState) requireInventoryEvidence(officialData.worldState, label);
     if (officialData.vaultExport) requireVaultExportEvidence(officialData.vaultExport, label);
-    requireValue(Array.isArray(officialData.rawPrimeWarframes) && officialData.rawPrimeWarframes.length === 2, `Invalid official data Prime names: ${label}`);
+    requireValue(Array.isArray(officialData.rawPrimeWarframes) && supportedLineup(officialData.rawPrimeWarframes), `Invalid official data Prime names: ${label}`);
     requireUnique(officialData.rawPrimeWarframes, `Duplicate official data Prime name: ${label}`);
   }
 
@@ -175,13 +175,13 @@ function requireAnnouncementCandidateSource(source, label) {
     if (conflict.worldState) {
       requireInventoryEvidence(conflict.worldState, label);
       requireValue(isIsoTimestamp(conflict.worldState.discoveredAt), `Invalid conflict discoveredAt: ${label}`);
-      requireValue(Array.isArray(conflict.worldState.rawPrimeWarframes) && conflict.worldState.rawPrimeWarframes.length === 2, `Invalid conflict Prime names: ${label}`);
+      requireValue(Array.isArray(conflict.worldState.rawPrimeWarframes) && supportedLineup(conflict.worldState.rawPrimeWarframes), `Invalid conflict Prime names: ${label}`);
       return;
     }
     requireValue(conflict.officialRotationPage?.type === "digital-extremes-official-rotation-page", `Invalid conflict source type: ${label}`);
     requireValue(conflict.officialRotationPage?.url === "https://www.warframe.com/en/prime-resurgence", `Invalid conflict source URL: ${label}`);
     requireValue(isIsoTimestamp(conflict.officialRotationPage?.discoveredAt), `Invalid conflict discoveredAt: ${label}`);
-    requireValue(Array.isArray(conflict.officialRotationPage?.rawPrimeWarframes) && conflict.officialRotationPage.rawPrimeWarframes.length === 2, `Invalid conflict Prime names: ${label}`);
+    requireValue(Array.isArray(conflict.officialRotationPage?.rawPrimeWarframes) && supportedLineup(conflict.officialRotationPage.rawPrimeWarframes), `Invalid conflict Prime names: ${label}`);
   }
 }
 
@@ -195,7 +195,7 @@ export function validateAnnouncementCandidates(candidateData, rotationData = nul
     const label = candidate?.id || "missing";
     requireValue(typeof candidate?.id === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(candidate.id), `Invalid announcement candidate id: ${label}`);
     requireValue(VALID_CANDIDATE_STATUSES.has(candidate.status), `Invalid announcement candidate status: ${label}`);
-    requireValue(Array.isArray(candidate.primeWarframes) && candidate.primeWarframes.length === 2, `Announcement candidate must contain exactly two Prime Warframes: ${label}`);
+    requireValue(Array.isArray(candidate.primeWarframes) && supportedLineup(candidate.primeWarframes), `Announcement candidate must contain two or eight distinct Prime Warframes: ${label}`);
     requireUnique(candidate.primeWarframes, `Duplicate announcement candidate Prime Warframe: ${label}`);
     requireValue(candidate.primeWarframes.every((name) => typeof name === "string" && name.endsWith(" Prime")), `Invalid announcement candidate Prime Warframe: ${label}`);
     requireValue(candidate.effectiveAt === null || isExactUtcTimestamp(candidate.effectiveAt), `Invalid announcement candidate effectiveAt: ${label}`);
@@ -222,6 +222,12 @@ export function validateAnnouncementCandidates(candidateData, rotationData = nul
             : ["announced", "conflict"];
     requireValue(JSON.stringify(historyOrder) === JSON.stringify(expectedHistory), `Invalid announcement candidate status transition: ${label}`);
     requireAnnouncementCandidateSource(candidate.source, label);
+    if (candidate.endsAt !== undefined || candidate.primeWarframes.length === 8 || candidate.source.url === NEW_YEAR_URL) {
+      requireValue(candidate.source.url === NEW_YEAR_URL && candidate.effectiveAt === eventStart && candidate.endsAt === eventEnd
+        && eventFrames.every(name => candidate.primeWarframes.includes(name) && candidate.source.rawPrimeWarframes.includes(name)),
+      `Invalid New Year event identity: ${label}`);
+      if (candidate.source.officialData) requireValue(candidate.source.officialData.worldState?.endsAt === eventEnd, "Event requires complete World State interval");
+    }
     requireValue(candidate.statusHistory[0].at === candidate.source.discoveredAt, `Announcement candidate history must begin at discovery: ${label}`);
     for (let index = 1; index < candidate.statusHistory.length; index += 1) {
       requireValue(Date.parse(candidate.statusHistory[index].at) >= Date.parse(candidate.statusHistory[index - 1].at), `Announcement candidate status history is not chronological: ${label}`);
@@ -286,6 +292,12 @@ export function validateRotationData(rotationData, primeData, relicData) {
       requireProvisionalSource(relicData?.provisionalSources?.[rotation.id], `relics / ${rotation.id}`);
     }
     requireValue(isExactUtcTimestamp(rotation.startsAt), `Invalid rotation startsAt: ${rotation?.startsAt ?? "missing"}`);
+    if (rotation.endsAt !== undefined || rotation.source?.announcementUrl === NEW_YEAR_URL) {
+      const frames = primeItems.filter(item => rotation.items?.includes(item.id) && item.type === "warframe").map(item => item.nameEn || item.name);
+      requireValue(frames.length === 8 && supportedLineup(frames), "Invalid New Year rotation lineup");
+      requireValue(rotation.startsAt === eventStart && rotation.endsAt === eventEnd && rotation.source?.inventory?.endsAt === eventEnd
+        && rotation.source.announcementUrl === NEW_YEAR_URL, "Invalid New Year rotation interval");
+    }
     const startsAt = Date.parse(rotation.startsAt);
     requireValue(startsAt > previousStartsAt, `Rotations must be strictly chronological: ${rotation.id}`);
     previousStartsAt = startsAt;

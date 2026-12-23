@@ -279,3 +279,30 @@ test("data load errors prevent schedule transitions and an exhausted schedule re
   assert.equal(h.$("nextRotationPreview").hidden, true);
   assert.equal(h.$("nextRotationPreviewNotice").hidden, true);
 });
+
+test("New Year countdown changes at both boundaries without promoting pending inventory", () => {
+  const effectiveAt = "2027-01-07T19:00:00Z";
+  const endsAt = "2027-02-04T19:00:00Z";
+  const h = harness({ now: Date.parse(effectiveAt) - 500 });
+  h.state.announcementCandidates = [{
+    id: "event", status: "announced", relicDataStatus: "pending", verified: false, effectiveAt, endsAt,
+    primeWarframes: ["Limbo", "Trinity", "Atlas", "Vauban", "Gauss", "Grendel", "Chroma", "Zephyr"].map(name => name + " Prime")
+  }];
+  h.controller.checkForRotationChange();
+  assert.equal(h.$("rotationCountdownLabel").textContent, "schedule.starts");
+  assert.equal(h.$("nextRotationPreviewItems").innerHTML.match(/<li>/g).length, 8);
+  assert.equal([...h.timers.values()][0].delay, 500);
+  h.setNow(Date.parse(effectiveAt));
+  h.controller.checkForRotationChange();
+  assert.equal(h.state.rotation.id, "b");
+  assert.equal(h.$("rotationCountdownLabel").textContent, "schedule.ends");
+  h.state.announcementCandidates = [];
+  h.state.publishedRotations.push({ id: "event", startsAt: effectiveAt, endsAt, publicationStatus: "published" });
+  h.controller.checkForRotationChange();
+  assert.equal(h.state.rotation.id, "event");
+  assert.equal(h.$("nextRotationTime").textContent, "2027-02-04 19:00 UTC");
+  h.setNow(Date.parse(endsAt));
+  h.controller.checkForRotationChange();
+  assert.equal(h.state.rotation, null);
+  assert.equal(h.timers.size, 0);
+});
