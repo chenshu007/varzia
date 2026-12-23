@@ -1790,3 +1790,27 @@ test("Hydroid/Sevagoth 公告与内部前缀别名映射正确解析", () => {
   assert.equal(requirements.get("nautilus-prime").recipeUniqueName, "/Lotus/Types/Recipes/SentinelRecipes/NautilusPrimeSentinelBlueprint");
   assert.equal(requirements.get("nautilus-prime").quantities.get("cerebrum"), 1);
 });
+
+test("New Year article and pair reminders produce one pending candidate without changing published data", async () => {
+  const rootDir = await temporaryRepository();
+  const inputs = await fixtureInputs();
+  inputs.newYearHtml = await fixture("new-year-2027.html");
+  const post = JSON.parse(inputs.announcementText).feed[0].post;
+  post.record.createdAt = "2026-12-22T19:00:00Z";
+  post.record.text = "Limbo Prime and Trinity Prime enter Prime Resurgence on January 7 at 2 p.m. ET.";
+  inputs.announcementText = JSON.stringify({ feed: [{ post }] });
+  const prepared = await runPrimeResurgenceSync({ rootDir, inputs: await prelaunchInputs(), now: "2026-08-21T18:00:00Z" });
+  const rotations = JSON.parse(await readFile(path.join(rootDir, "data/rotation.json"), "utf8"));
+  rotations.rotations.find(rotation => rotation.id === prepared.candidate.id).publicationStatus = "published";
+  await writeFile(path.join(rootDir, "data/rotation.json"), JSON.stringify(rotations));
+  await writeFile(path.join(rootDir, "data/prime-resurgence-candidates.json"), JSON.stringify({ schemaVersion: 1, candidates: [] }));
+  const first = await runPrimeResurgenceSync({ rootDir, inputs });
+  assert.deepEqual(first.changedFiles, ["data/prime-resurgence-candidates.json"]);
+  assert.equal(first.candidate.status, "announced");
+  assert.equal(first.candidate.primeWarframes.length, 8);
+  const next = await runPrimeResurgenceSync({ rootDir, inputs });
+  assert.deepEqual(next.changedFiles, []);
+  const data = JSON.parse(await readFile(path.join(rootDir, "data/prime-resurgence-candidates.json")));
+  assert.equal(data.candidates.length, 1);
+  await assert.rejects(preparePrimeResurgenceRelease({ rootDir, rotationId: first.candidate.id, inputs }), /validated ready-for-review/);
+});

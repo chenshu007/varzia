@@ -5,7 +5,7 @@ import { parsePrimeVaultTrader, lineupFromInventory } from "./prime-vault-invent
 import { open, readFile, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { validateAnnouncementCandidates, validateRotationData } from "../../js/data-validation.js";
-import { candidateIdFor as canonicalCandidateIdFor, normalizeOfficialTimestamp } from "../../js/prime-resurgence-candidate.js";
+import { NEW_YEAR_URL, eventFrames, eventStart, eventEnd, supportedLineup, candidateIdFor as canonicalCandidateIdFor, normalizeOfficialTimestamp } from "../../js/prime-resurgence-candidate.js";
 import { publishedRotations, resolveRotationState } from "../../js/rotation-schedule.js";
 
 export const SYNC_DATA_PATHS = Object.freeze({
@@ -238,10 +238,11 @@ function parsePrimePage(html, { english }) {
     .filter((card) => ITEM_TYPE_BY_OFFICIAL_LABEL.has(card.officialType))
     .map((card) => ({ ...card, type: ITEM_TYPE_BY_OFFICIAL_LABEL.get(card.officialType) }));
   invariant(craftable.length >= 2, `Expected craftable Prime items; found ${craftable.length}.`);
-  invariant(craftable.filter((item) => item.type === "warframe").length === 2, "Expected exactly two Prime Warframes.");
-  const titleNames = title.split(/\s*(?:&|and)\s*/i).map(normalizedText);
+
+  const titleNames = title.split(/\s*(?:,|&|\band\b)\s*/i).map(normalizedText);
   const warframeNames = craftable.filter((item) => item.type === "warframe").map((item) => item.name);
-  invariant(titleNames.length === 2 && sameSet(titleNames, warframeNames), "Rotation title and Prime Warframe cards disagree.");
+  invariant(supportedLineup(warframeNames) && (sameSet(titleNames, warframeNames)
+    || (warframeNames.length === 8 && /^Prime Resurgence New Year[’']s Event(?: 2027)?$/i.test(title))), "Rotation title and Prime Warframe cards disagree.");
   return { title, cards, craftable };
 }
 
@@ -415,9 +416,43 @@ export function parseAnnouncementText(text, createdAt) {
   };
 }
 
-export function parseOfficialAnnouncements(payload) {
-  invariant(payload && Array.isArray(payload.feed), "Official announcement feed is malformed.");
+export function parseNewYearArticle(html) {
+  const metadata = findSingleElement(html, "script", tag => parseAttributes(tag).type === "application/ld+json", "news metadata");
+  const article = JSON.parse(metadata.inner);
+  invariant(article["@type"] === "NewsArticle" && article.mainEntityOfPage === NEW_YEAR_URL
+    && article.author?.name === "Digital Extremes" && article.datePublished === "2026-12-22 14:01:08", "Unexpected New Year article.");
+  const section = /single rotation, with all eight Prime Warframes[^<]*<\/p>\s*<h3>Prime Resurgence New Year[’']s Event Rotation<\/h3>\s*<p>([^<]+)<\/p>(?:\s*<p><\/p>)?\s*<ul>([\s\S]*?)<\/ul>/g;
+  const matches = [...html.matchAll(section)];
+  invariant(matches.length === 1, "Expected a single New Year rotation.");
+  const [, rawEffectiveText, list] = matches[0];
+  const window = /^January (\d+) at (\d+) p\.m\. ET to February (\d+) at (\d+) p\.m\. ET$/.exec(rawEffectiveText);
+  invariant(window, "Missing New Year schedule.");
+  const startsAt = etLocalToIso(2027, 0, Number(window[1]), Number(window[2]) + 12, 0);
+  const endsAt = etLocalToIso(2027, 1, Number(window[3]), Number(window[4]) + 12, 0);
+  invariant(startsAt === eventStart && endsAt === eventEnd, "New Year interval changed.");
+  const pairs = findElements(list, "li").map(entry => htmlText(entry.inner).split(" and "));
+  const warframes = pairs.flat();
+  invariant(pairs.length === 4 && pairs.every(pair => pair.length === 2) && sameSet(warframes, eventFrames), "New Year roster changed.");
+  // The article provides no timezone for its publication metadata. Preserve it verbatim.
+  return { warframes, startsAt, endsAt, effectiveDate: startsAt.slice(0, 10), rawEffectiveText, createdAt: article.datePublished, url: NEW_YEAR_URL };
+}
+
+async function readAnnouncements(official, includeEvent, fetchImpl, signal) {
   const announcements = [];
+  if (includeEvent || official.newYearHtml) {
+    const html = official.newYearHtml ?? await fetchResource(fetchImpl, NEW_YEAR_URL, { signal, finalHosts: ["www.warframe.com"], maximumBytes: 5_000_000 });
+    announcements.push(parseNewYearArticle(html));
+  }
+  const all = parseOfficialAnnouncements(JSON.parse(official.announcementText), announcements);
+  // Social reminders may highlight just one pair in the simultaneous event.
+  return all.filter(entry => !announcements.some(event => entry !== event
+    && entry.warframes.every(name => event.warframes.includes(name))
+    && (entry.startsAt ? entry.startsAt === event.startsAt : entry.effectiveDate === event.effectiveDate)));
+}
+
+export function parseOfficialAnnouncements(payload, articles = []) {
+  invariant(payload && Array.isArray(payload.feed), "Official announcement feed is malformed.");
+  const announcements = [...articles];
   const seenPostUris = new Set();
   for (const entry of payload.feed) {
     // getAuthorFeed returns repost wrappers alongside original posts. A wrapper
@@ -750,7 +785,7 @@ function routeMapForItems(selectedRelics) {
 
 function warframeNames(value) {
   const entries = Array.isArray(value?.warframes) ? value.warframes : value;
-  invariant(Array.isArray(entries) && entries.length === 2, "Candidate identity requires exactly two Prime Warframes.");
+  invariant(Array.isArray(entries) && [2, 8].includes(entries.length), "Candidate identity requires two or eight Prime Warframes.");
   return entries.map((entry) => typeof entry === "string" ? entry : entry?.name);
 }
 
@@ -849,12 +884,13 @@ export function selectNearRotationCandidate(candidateData, now = new Date()) {
   return { eligible: false, reason: "outside-watch-window", ...nearest, current: new Date(currentMs).toISOString() };
 }
 
-function announcementCandidate(announcement, discoveredAt) {
+export function announcementCandidate(announcement, discoveredAt) {
   return {
     id: candidateIdFor(announcement.warframes, announcement.startsAt, announcement.effectiveDate),
     status: "announced",
     primeWarframes: [...announcement.warframes],
     effectiveAt: announcement.startsAt,
+    ...(announcement.endsAt ? { endsAt: announcement.endsAt } : {}),
     effectiveDate: announcement.effectiveDate || null,
     source: {
       type: "digital-extremes-official-announcement",
@@ -945,7 +981,7 @@ function officialRotationEvidence(lineup, discoveredAt) {
   return { ...evidence, discoveredAt, rawPrimeWarframes: lineup.warframes.map(item => item.name) };
 }
 
-function sameWarframePair(left, right) {
+function sameWarframeLineup(left, right) {
   return sameSet(warframeNames(left), warframeNames(right));
 }
 
@@ -953,13 +989,13 @@ function pageMatchesPublishedLineup(lineup, rotationData, primeData) {
   const itemMap = new Map((primeData.primeItems || []).map(item => [item.id, item]));
   return publishedRotations(rotationData.rotations).some(rotation => {
     const names = rotation.items.map(id => itemMap.get(id)).filter(item => item?.type === "warframe").map(item => item.nameEn || item.name);
-    return names.length === 2 && sameSet(names, lineup.warframes.map(item => item.name));
+    return supportedLineup(names) && sameSet(names, lineup.warframes.map(item => item.name));
   });
 }
 
 function candidateForLineup(candidateData, lineup) {
   const matches = candidateData.candidates.filter((candidate) => (
-    candidate.status !== "conflict" && sameWarframePair(candidate.primeWarframes, lineup.warframes)
+    candidate.status !== "conflict" && sameWarframeLineup(candidate.primeWarframes, lineup.warframes)
   ));
   const announced = matches.filter((candidate) => candidate.status === "announced");
   invariant(announced.length <= 1, `Multiple announced candidates match the official inventory lineup: ${announced.map((candidate) => candidate.id).join(", ")}.`);
@@ -1017,6 +1053,7 @@ function upgradeAnnouncementCandidate(candidateData, { announcement, lineup, rec
     ...baseline,
     status: "ready-for-review",
     effectiveAt: announcement.startsAt,
+    ...(announcement.endsAt ? { endsAt: announcement.endsAt } : {}),
     effectiveDate: announcement.effectiveDate || announcement.startsAt.slice(0, 10),
     source,
     relicDataStatus: "validated",
@@ -1243,6 +1280,7 @@ function mergeCandidate({ rotationData, primeData, relicData, lineup, selectedRe
     displayName: lineup.warframes.map((item) => item.chineseName).join(" 与 "),
     displayNameEn: lineup.warframes.map((item) => item.name).join(" & "),
     startsAt: announcement.startsAt,
+    ...(announcement.endsAt ? { endsAt: announcement.endsAt } : {}),
     items: lineup.items.map((item) => slugify(item.name)),
     relics: selectedRelicIds,
     ...(defaults ? { defaults } : {})
@@ -1460,6 +1498,7 @@ function inventoryLineup(official, now) {
 // on the daily sync revalidates it against live inventory or current pages.
 function prelaunchLineup(candidate, official, now) {
   invariant(Date.parse(candidate.effectiveAt) > Date.parse(now), "Prelaunch release requires a future rotation; use the live release path instead.");
+  invariant(!candidate.endsAt, "New Year event requires live World State evidence.");
   const dropRelics = parseDropTables(official.dropTablesHtml);
   const preview = lineupFromVaultExport(candidate, official, dropRelics);
   invariant(preview, "Exact pair-specific Vault export is missing.");
@@ -1471,6 +1510,17 @@ function confirmedLiveLineup(candidate, official, now) {
   invariant(Date.parse(candidate.effectiveAt) <= Date.parse(now), "Release preparation requires an effective rotation.");
   const page = parsePrimeResurgencePages(official.englishHtml, official.chineseHtml);
   invariant(sameSet(page.warframes.map(item => item.name), candidate.primeWarframes), "Current official page does not confirm the candidate pair.");
+  if (candidate.endsAt) {
+    const live = inventoryLineup(official, now);
+    invariant(live.startsAt === candidate.effectiveAt && live.inventoryEvidence.endsAt === candidate.endsAt
+      && sameSet(page.items.map(item => item.name), live.items.map(item => item.name))
+      && sameSet(candidate.primeWarframes, live.warframes.map(item => item.name)), "Event inventory differs from announcement or current page.");
+    live.currentPageEvidence = {
+      englishUrl: OFFICIAL_SOURCES.rotationEn, chineseUrl: OFFICIAL_SOURCES.rotationZh, checkedAt: now,
+      rawPrimeWarframes: page.warframes.map(item => item.name), rawItems: page.items.map(item => item.name)
+    };
+    return live;
+  }
   const dropRelics = parseDropTables(official.dropTablesHtml);
   const preview = lineupFromVaultExport(candidate, official, dropRelics);
   invariant(preview, "Exact pair-specific Vault export is missing.");
@@ -1513,6 +1563,7 @@ function currentOfficialLineup(official, candidates, activePublished, primeData,
 }
 
 function prepareAnnouncementCatalog(candidate, official) {
+  if (candidate.endsAt) return { status: "Awaiting live World State inventory", itemCount: candidate.primeWarframes.length };
   const items = candidate.primeWarframes.map(name => {
     const matches = official.equipmentEn.filter(item => item.name === name && item.productCategory === "Suits");
     invariant(matches.length <= 1, `Ambiguous Public Export Warframe: ${name}.`);
@@ -1589,7 +1640,7 @@ function markdownSummary(result) {
     lines.push(`- Official announcement: ${inline(result.candidate.source.url)}`);
     lines.push(`- Announcement published: ${inline(result.candidate.source.publishedAt)}`);
     lines.push(`- Discovered: ${inline(result.candidate.source.discoveredAt)}`);
-    lines.push("- Relic data: pending pair-specific Vault export or official rotation inventory");
+    lines.push(result.candidate.endsAt ? "- Relic data: awaiting live World State inventory" : "- Relic data: pending pair-specific Vault export or official rotation inventory");
     if (result.catalogPreparation) {
       const prepared = result.catalogPreparation;
       lines.push(`- Early catalog preparation: ${inline(prepared.status)}`);
@@ -1700,6 +1751,7 @@ function announcementFromCandidate(candidate) {
   return {
     warframes: [...candidate.primeWarframes],
     startsAt: candidate.effectiveAt,
+    endsAt: candidate.endsAt,
     effectiveDate: candidate.effectiveDate || candidate.effectiveAt.slice(0, 10),
     rawEffectiveText: candidate.source.rawEffectiveText,
     url: candidate.source.url,
@@ -1732,6 +1784,7 @@ async function completeOfficialCandidate({
   minimumRecipes,
   expectedCandidateId = null
 }) {
+  if (announcement.endsAt) invariant(lineup.inventoryEvidence?.endsAt === announcement.endsAt, "Event inventory expiry differs from announcement.");
   const officialData = official.dropTablesHtml
     ? official
     : { ...official, ...await fetchOfficialRotationData({ fetchImpl, decompress, signal }) };
@@ -1894,7 +1947,7 @@ export async function runNearRotationWatcher({
     });
   }
 
-  if (!sameWarframePair(candidate.primeWarframes, lineup.warframes)) {
+  if (!sameWarframeLineup(candidate.primeWarframes, lineup.warframes)) {
     const conflictedCandidates = recordAnnouncementConflict(candidateData, candidate, lineup, discoveredAt);
     validateAnnouncementCandidates(conflictedCandidates, rotationData);
     const candidateText = jsonText(conflictedCandidates);
@@ -1997,7 +2050,9 @@ export async function runPrimeResurgenceSync({
   };
 
   let official = inputs || { announcementText: await fetchAnnouncementText({ fetchImpl, signal, rotationData, now: discoveredAt }) };
-  const announcements = parseOfficialAnnouncements(JSON.parse(official.announcementText));
+  const includeEvent = candidateData.candidates.some(entry => entry.source.url === NEW_YEAR_URL)
+    || rotationData.rotations.some(entry => entry.source?.announcementUrl === NEW_YEAR_URL && Date.parse(entry.endsAt) > Date.parse(discoveredAt));
+  const announcements = await readAnnouncements(official, includeEvent, fetchImpl, signal);
   const announcedCandidates = upsertAnnouncementCandidates(candidateData, announcements, rotationData, discoveredAt);
   const activeAnnouncements = announcedCandidates.candidates.filter((candidate) => candidate.status === "announced");
   const activePublished = resolveRotationState(publishedRotations(rotationData.rotations), Date.parse(discoveredAt)).activeRotation;
@@ -2051,7 +2106,7 @@ export async function runPrimeResurgenceSync({
   // A future, announced rotation can be fully prepared from its exact Vault
   // group. The current trader/page may still show the previous rotation.
   const futureCandidate = activeAnnouncements.find(candidate => candidate.effectiveAt && Date.parse(candidate.effectiveAt) > Date.parse(discoveredAt));
-  if (futureCandidate) {
+  if (futureCandidate && !futureCandidate.endsAt) {
     const dropRelics = parseDropTables(official.dropTablesHtml);
     const rawPreview = lineupFromVaultExport(futureCandidate, official, dropRelics);
     const preview = rawPreview && validateVaultRewardCatalog(rawPreview, dropRelics, official);
@@ -2095,7 +2150,7 @@ export async function runPrimeResurgenceSync({
     const candidate = announcedCandidates.candidates.find((entry) => entry.status === "announced");
     return await writeCandidateFiles(announcedCandidates, {
       candidateStage: "announced",
-      status: "announcement candidate recorded; pair-specific Vault export or sale inventory is pending",
+      status: candidate.endsAt ? "New Year event announced; awaiting live World State inventory" : "announcement candidate recorded; pair-specific Vault export or sale inventory is pending",
       catalogPreparation: prepareAnnouncementCatalog(candidate, official),
       candidate,
       changedFiles: []
@@ -2159,7 +2214,7 @@ export async function preparePrimeResurgenceRelease({ rootDir, rotationId, dryRu
   const candidate = candidateData.candidates.find(entry => entry.id === rotationId);
   invariant(candidate?.status === "ready-for-review" && candidate.verified, "Release requires a validated ready-for-review candidate.");
   const official = inputs || await fetchOfficialInputs({ fetchImpl, decompress });
-  const announcements = parseOfficialAnnouncements(JSON.parse(official.announcementText));
+  const announcements = await readAnnouncements(official, candidate.source.url === NEW_YEAR_URL, fetchImpl);
   const matches = announcements.filter(entry => entry.startsAt === candidate.effectiveAt && sameSet(entry.warframes, candidate.primeWarframes));
   const announcement = matches.find(entry => entry.url === candidate.source.url)
     || matches.sort((left, right) => left.createdAt.localeCompare(right.createdAt))[0];
@@ -2184,7 +2239,9 @@ export async function preparePrimeResurgenceRelease({ rootDir, rotationId, dryRu
     rotationUrl: prelaunch ? lineup.previewEvidence.url : OFFICIAL_SOURCES.rotationZh,
     publicationReview: automated ? "automated-pipeline" : "pending-draft-pr",
     ...(prelaunch ? { publicationBasis: "prelaunch-vault-export" } : {}),
-    note: (prelaunch
+    note: (candidate.endsAt
+      ? "新年活动八甲同期开放。中英文官方页面、World State 在售库存和价格、掉落表与 Public Export 已交叉校验。REVIEW按官方起止时间生效。"
+      : prelaunch
       ? "生效前提前发布：公告、组合专属 Vault、掉落表与 Public Export 确认阵容、遗物、奖励、概率和制造数量；当前官方轮换页面尚显示上一期。REVIEW按 startsAt 生效，生效后每日同步用实际商店或当前页面复核，不一致即报错。costAya=1 为规划器预设。"
       : "当前中英文官方轮换页面确认阵容；组合专属 Vault、掉落表与 Public Export 确认遗物、奖励、概率和制造数量。REVIEW按 startsAt 生效。World State 不可用时，costAya=1 仍为规划器预设。")
       .replace("REVIEW", automated ? "此发布变更由自动流水线校验并合并；" : "此发布变更等待 Draft PR 人工审核；合并后")

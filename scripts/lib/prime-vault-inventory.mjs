@@ -1,3 +1,4 @@
+import { supportedLineup } from "../../js/prime-resurgence-candidate.js";
 export const WORLD_STATE_URL = "https://api.warframe.com/cdn/worldState.php";
 export const EQUIPMENT_TYPE_BY_CATEGORY = Object.freeze({ Suits: "warframe", LongGuns: "primary", Pistols: "secondary", Melee: "melee", Sentinels: "companion" });
 
@@ -77,7 +78,7 @@ export function lineupFromInventory(trader, { equipmentEn, equipmentZh, relicExp
       items.push({ name: item.name, chineseName: localized.name, type: typeByCategory[item.productCategory], uniqueName: id });
     }
   }
-  requireValue(items.filter(item => item.type === "warframe").length === 2, "Inventory must identify exactly two Prime Warframes.");
+  requireValue(supportedLineup(items.filter(item => item.type === "warframe").map(item => item.name)), "Inventory must identify two or eight distinct Prime Warframes.");
   requireValue(new Set(items.map(item => item.name)).size === items.length, "Duplicate Prime equipment name.");
   requireValue(inventoryRelics.length > 0 && new Set(inventoryRelics.map(relic => relic.name)).size === inventoryRelics.length, "Missing or duplicate inventory relic names.");
   return {

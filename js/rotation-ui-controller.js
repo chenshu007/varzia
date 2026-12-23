@@ -8,9 +8,9 @@ import {
   resolveRotationView
 } from "./rotation-schedule.js";
 
-export function selectAnnouncementPreview(candidates) {
+export function selectAnnouncementPreview(candidates, now = Date.now()) {
   return (Array.isArray(candidates) ? candidates : [])
-    .filter((candidate) => candidate?.status === "announced" && candidate.relicDataStatus === "pending" && candidate.verified === false)
+    .filter((candidate) => (!candidate?.endsAt || Date.parse(candidate.endsAt) > now) && candidate?.status === "announced" && candidate.relicDataStatus === "pending" && candidate.verified === false)
     .sort((left, right) => (
       String(left.effectiveAt || left.effectiveDate || "9999-12-31").localeCompare(String(right.effectiveAt || right.effectiveDate || "9999-12-31"))
         || left.id.localeCompare(right.id)
@@ -55,8 +55,9 @@ export function createRotationUiController({
     const schedule = $("rotationSchedule");
     const preview = $("nextRotationPreview");
     const upcoming = state.realRotationState.nextRotation;
-    const announcement = upcoming ? null : state.announcementPreview;
+    const announcement = upcoming ? null : selectAnnouncementPreview(state.announcementCandidates || [state.announcementPreview], now);
     const displayedUpcoming = upcoming || announcement;
+    preview.classList.toggle("event-window", Boolean(announcement?.endsAt));
     const hasActive = Boolean(state.realRotationState.activeRotation);
 
     $("previewModeBanner").hidden = !state.previewMode;
@@ -67,13 +68,26 @@ export function createRotationUiController({
       $("previewModeText").textContent = message(key, { id: state.rotation?.id || state.previewId });
     }
 
+    const endsAt = state.realRotationState.activeRotation?.endsAt;
+    if (!displayedUpcoming && endsAt) {
+      const remaining = getTimeUntilRotation({ startsAt: endsAt }, now);
+      schedule.classList.remove("is-empty");
+      schedule.classList.toggle("is-imminent", remaining <= 24 * 60 * 60 * 1_000);
+      $("rotationScheduleStatus").textContent = message("schedule.newYear");
+      $("rotationCountdownLabel").textContent = message("schedule.ends");
+      $("rotationCountdown").textContent = formatRotationCountdown(remaining, state.locale);
+      $("nextRotationTime").textContent = formatUtcTimestamp(endsAt);
+      $("nextRotationTime").setAttribute("datetime", endsAt);
+      preview.hidden = true;
+      return;
+    }
     if (!displayedUpcoming) {
       schedule.classList.remove("is-imminent");
       schedule.classList.add("is-empty");
       $("rotationScheduleStatus").textContent = message("schedule.table");
       $("rotationCountdownLabel").textContent = message("schedule.nextNotAnnounced");
       $("rotationCountdown").textContent = "—";
-      $("nextRotationTime").textContent = message("schedule.ongoing");
+      $("nextRotationTime").textContent = message(hasActive ? "schedule.ongoing" : "rotation.empty");
       $("nextRotationTime").removeAttribute("datetime");
       $("nextRotationPreviewNotice").hidden = true;
       preview.hidden = true;
@@ -82,17 +96,21 @@ export function createRotationUiController({
 
     if (announcement) {
       const hasEffectiveAt = Boolean(announcement.effectiveAt);
-      const remaining = hasEffectiveAt ? getTimeUntilRotation({ startsAt: announcement.effectiveAt }, now) : 0;
+      const livePending = announcement.endsAt && now >= Date.parse(announcement.effectiveAt);
+      const target = livePending ? announcement.endsAt : announcement.effectiveAt;
+      const remaining = hasEffectiveAt ? getTimeUntilRotation({ startsAt: target }, now) : 0;
       schedule.classList.remove("is-empty");
       schedule.classList.toggle("is-imminent", hasEffectiveAt && remaining <= 24 * 60 * 60 * 1_000);
-      $("rotationScheduleStatus").textContent = message("schedule.nextAnnounced");
-      $("rotationCountdownLabel").textContent = hasEffectiveAt ? message("schedule.starts") : message("schedule.timePending");
+      $("rotationScheduleStatus").textContent = message(announcement.endsAt ? "schedule.newYear" : "schedule.nextAnnounced");
+      $("rotationCountdownLabel").textContent = livePending ? message("schedule.ends") : hasEffectiveAt ? message("schedule.starts") : message("schedule.timePending");
       $("rotationCountdown").textContent = hasEffectiveAt ? formatRotationCountdown(remaining, state.locale) : "—";
-      $("nextRotationTime").textContent = formatUtcTimestamp(announcement.effectiveAt);
-      if (hasEffectiveAt) $("nextRotationTime").setAttribute("datetime", announcement.effectiveAt);
+      $("nextRotationTime").textContent = formatUtcTimestamp(target);
+      if (hasEffectiveAt) $("nextRotationTime").setAttribute("datetime", target);
       else $("nextRotationTime").removeAttribute("datetime");
-      $("nextRotationPreviewName").textContent = announcement.primeWarframes.join(" & ");
-      $("nextRotationPreviewTime").textContent = formatUtcTimestamp(announcement.effectiveAt);
+      $("nextRotationPreviewName").textContent = announcement.endsAt ? message("schedule.singleEvent") : announcement.primeWarframes.join(" & ");
+      $("nextRotationPreviewTime").textContent = announcement.endsAt
+        ? `${formatUtcTimestamp(announcement.effectiveAt)} – ${formatUtcTimestamp(announcement.endsAt)}`
+        : formatUtcTimestamp(target);
       $("nextRotationPreviewCountdown").textContent = hasEffectiveAt ? formatRotationCountdown(remaining, state.locale) : "—";
       $("nextRotationPreviewItems").innerHTML = announcement.primeWarframes
         .map((name) => `<li><span>${escapeHtml(name)}</span><em>${escapeHtml(message("schedule.primeWarframe"))}</em></li>`)
@@ -139,17 +157,17 @@ export function createRotationUiController({
   function scheduleRotationWatcher(now = clock()) {
     clearTimer(rotationTimer);
     rotationTimer = null;
-    const nextRotation = getSnapshot().realRotationState.nextRotation;
-    if (!nextRotation) return;
-    const remaining = getTimeUntilRotation(nextRotation, now);
-    if (remaining <= 0) {
-      rotationTimer = setTimer(() => checkForRotationChange(clock()), 0);
+    const state = getSnapshot();
+    const { activeRotation, nextRotation } = state.realRotationState;
+    const preview = selectAnnouncementPreview(state.announcementCandidates || [state.announcementPreview], now);
+    const boundaries = [activeRotation?.endsAt, nextRotation?.startsAt];
+    if (!nextRotation && preview?.endsAt) boundaries.push(preview.effectiveAt, preview.endsAt);
+    const nextBoundary = Math.min(...boundaries.map(value => Date.parse(value)).filter(time => time > now));
+    if (Number.isFinite(nextBoundary)) {
+      rotationTimer = setTimer(() => checkForRotationChange(clock()), countdownUpdateDelay(nextBoundary - now));
       return;
     }
-    rotationTimer = setTimer(
-      () => checkForRotationChange(clock()),
-      countdownUpdateDelay(remaining)
-    );
+    if (nextRotation) rotationTimer = setTimer(() => checkForRotationChange(clock()), 0);
   }
 
   function checkForRotationChange(now = clock()) {
