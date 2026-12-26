@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "17 9 * * *"
     - cron: "43 * * * *"
+    # Jan 7, 19:00 UTC. Acquire a runner early, then retry if inventory lags.
+    - cron: "52 18 7 1 *"
+    - cron: "2,8,14,20,26,32,38,50,56 19 7 1 *"
   workflow_dispatch:
 
 permissions:
@@ -17,15 +20,13 @@ jobs:
   prepare:
     name: Prepare and validate provisional candidate
     # The official World State CDN returns 403 to Ubuntu-hosted runner networks.
-    # macOS-hosted runners can fetch the same official endpoint directly.
-    runs-on: macos-latest
-    # macOS arm64 capacity is tight and waiting for a runner counts against the
-    # job timeout, so leave room to be acquired; the steps carry their own limits.
+    # Intel uses a separate pool from the saturated macOS arm64 runners.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     permissions:
       contents: read
     env:
-      SYNC_MODE: ${{ github.event.schedule == '43 * * * *' && 'near-rotation' || 'announcement' }}
+      SYNC_MODE: ${{ github.event_name == 'schedule' && github.event.schedule != '17 9 * * *' && 'near-rotation' || 'announcement' }}
     outputs:
       changed: ${{ steps.package.outputs.changed }}
     steps:
@@ -43,6 +44,17 @@ jobs:
 
       - name: Verify Public Export decompressor
         run: xz --version
+
+      - name: Wait for the New Year inventory switch if acquired early
+        if: github.event.schedule == '52 18 7 1 *'
+        timeout-minutes: 10
+        run: |
+          node --input-type=module <<'JS'
+          import { setTimeout } from 'node:timers/promises';
+          const remaining = Date.parse('2027-01-07T19:00:00Z') - Date.now();
+          if (remaining > 540000) throw new Error('Unexpected launch window');
+          if (remaining > 0) await setTimeout(remaining);
+          JS
 
       - name: Fetch, parse, and validate official data
         timeout-minutes: 10
