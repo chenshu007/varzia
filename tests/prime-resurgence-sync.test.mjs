@@ -1380,9 +1380,14 @@ test("GitHub Actions 隔离 read/write 权限并保护 bot branch 与 Draft PR",
   const workflow = await readFile(path.join(repositoryRoot, ".github/workflows/prime-resurgence-sync.yml"), "utf8");
   assert.match(workflow, /cron: "17 9 \* \* \*"/);
   assert.match(workflow, /cron: "43 \* \* \* \*"/);
+  assert.match(workflow, /runs-on: macos-15-intel/);
+  assert.ok(workflow.includes('cron: "52 18 7 1 *"'));
+  assert.ok(workflow.includes('cron: "2,8,14,20,26,32,38,50,56 19 7 1 *"'));
+  assert.ok(workflow.includes("Date.parse('2027-01-07T19:00:00Z')"));
+  assert.ok(workflow.indexOf("await setTimeout(remaining)") < workflow.indexOf('--mode "$SYNC_MODE"'));
   assert.match(workflow, /group: prime-resurgence-data-sync/);
   assert.match(workflow, /cancel-in-progress: false/);
-  assert.match(workflow, /SYNC_MODE: \$\{\{ github\.event\.schedule == '43 \* \* \* \*' && 'near-rotation' \|\| 'announcement' \}\}/);
+  assert.match(workflow, /SYNC_MODE: \$\{\{ github\.event_name == 'schedule' && github\.event\.schedule != '17 9 \* \* \*' && 'near-rotation' \|\| 'announcement' \}\}/);
   assert.match(workflow, /--mode "\$SYNC_MODE"/);
   assert.deepEqual(SYNC_MUTABLE_DATA_PATHS, [
     "data/rotation.json",

@@ -150,7 +150,7 @@ assets/
 
 ## Prime Resurgence 候选数据自动化
 
-`.github/workflows/prime-resurgence-sync.yml` 每天 `17 9 * * *` UTC 运行 announcement discovery，也支持手动触发。抓取与验证使用 macOS runner（官方 World State CDN 在实测 Ubuntu runner 网络返回 403），发布 Draft PR 的任务仍使用 Ubuntu；全程直接读取官方来源。它使用确定性 Node 代码读取以下官方来源：
+`.github/workflows/prime-resurgence-sync.yml` 每天 `17 9 * * *` UTC 运行 announcement discovery，也支持手动触发。抓取与验证使用 macos-15-intel runner（官方 World State CDN 在实测 Ubuntu runner 网络返回 403），发布 Draft PR 的任务仍使用 Ubuntu；全程直接读取官方来源。它使用确定性 Node 代码读取以下官方来源：
 
 - 官方 World State `https://api.warframe.com/cdn/worldState.php`：`PrimeVaultTraders.Manifest` 决定实际售卖的装备、遗物及价格；`Activation` / `Expiry` 决定该快照是否有效。不会把 `EvergreenManifest`、历史遗物或尚未生效的清单混入本期。
 - Public Export 的 `ExportRelicArcane`、中英文装备目录：将物品 ID 精确映射到遗物和装备名称，保留带版本号的 manifest URL。开卖前还可按公告战甲组合的专属 `Vault` 组识别本期遗物。
@@ -184,6 +184,8 @@ node scripts/prime-resurgence-sync.mjs --mode near-rotation --dry-run
 发现阶段每天读取公告、World State、Public Export 和官方掉落表。在实际售卖清单切换前，优先匹配公告战甲组合的精确 Public Export 遗物组，例如 `BansheeMirageVault`（也接受两名战甲顺序互换）。只接受明确的 `T1..T4VoidProjection<组合>Vault<编号>Bronze` ID；两种顺序同时出现、重复 ID、未知奖励或中英文装备映射缺失均停止。组内全部遗物逐个与官方掉落表及配方交叉校验，通过后可以提前生成完整 provisional rotation 并进入 `ready-for-review`，无需等待当前商店切换。
 
 预备证据单独记录为 `vaultExport`，保留组名、完整遗物 ID、公告生效时间及版本化导出 URL，不伪装成已经观测的 `inventory`。开卖前 `costAya=1` 明确标为规划器预设，实际售价等待商店复核。缺少精确组合组时，仍计算战甲部件数量、配方及历史奖励路线，并在 Actions 摘要列出缺失的组名；历史路线不替代本期清单。World State 暂不可用时，有完整预备证据仍可生成候选并记录警告；需要实际商店证据的路径仍会停止。
+
+2027 新年八甲活动在 1 月 7 日 18:52 UTC 提前申请 Intel Mac，提前就绪时等到 19:00 UTC 再检查官方库存。19 点的第 2、8、14、20、26、32、38、50、56 分钟追加巡检，沿用原有串行发布和官方校验。GitHub 调度有延迟，实际发布时间取决于调度和官方数据。活动结束后可移除两条 1 月 7 日的年度 cron 和等待步骤。
 
 同一 workflow 另在每小时 `43 * * * *` UTC 唤醒 `--mode near-rotation` watcher。它只先读本地 `prime-resurgence-candidates.json`：仅当当前时间位于已有 `announced` candidate 的 `[effectiveAt - 2h, effectiveAt + 12h]` 时，才请求 World State。窗口外、缺少精确时间、`conflict` 或 `ready-for-review` 均为零外部请求的成功 no-op；售卖快照仍是上一期、已过期或尚未生效时，仅检查 World State 并等待，不请求完整目录。near watcher 从不读取 Bluesky、不重新发现或重建 candidate，并保留原始 stable ID、provenance 和状态历史。
 
